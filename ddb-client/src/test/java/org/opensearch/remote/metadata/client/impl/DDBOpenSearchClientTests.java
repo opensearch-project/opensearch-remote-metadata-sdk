@@ -88,6 +88,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -755,6 +756,13 @@ public class DDBOpenSearchClientTests {
         assertEquals(TEST_ID, updateItemRequest.key().get(RANGE_KEY).s());
         assertEquals(TENANT_ID, updateItemRequest.key().get(HASH_KEY).s());
         assertEquals("foo", updateItemRequest.expressionAttributeValues().get(":source").m().get("data").s());
+        verify(dynamoDbAsyncClient, times(2)).getItem(getItemRequestArgumentCaptor.capture());
+        for (GetItemRequest getItemRequest : getItemRequestArgumentCaptor.getAllValues()) {
+            assertEquals(Boolean.TRUE, getItemRequest.consistentRead());
+            assertEquals(TEST_INDEX, getItemRequest.tableName());
+            assertEquals(TENANT_ID, getItemRequest.key().get(HASH_KEY).s());
+            assertEquals(TEST_ID, getItemRequest.key().get(RANGE_KEY).s());
+        }
     }
 
     @Test
@@ -792,6 +800,80 @@ public class DDBOpenSearchClientTests {
         Throwable cause = ce.getCause();
         assertEquals(OpenSearchStatusException.class, cause.getClass());
         assertEquals(RestStatus.CONFLICT, ((OpenSearchStatusException) cause).status());
+    }
+
+    @Test
+    public void testUpdateDataObjectAsync_ItemNotFoundOnRetry_ThrowsNotFound() {
+        UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
+            .id(TEST_ID)
+            .index(TEST_INDEX)
+            .tenantId(TENANT_ID)
+            .retryOnConflict(3)
+            .dataObject(testDataObject)
+            .build();
+        GetItemResponse getItemResponse = GetItemResponse.builder()
+            .item(
+                Map.ofEntries(
+                    Map.entry(SEQ_NUM, AttributeValue.builder().n("0").build()),
+                    Map.entry(SOURCE, AttributeValue.builder().m(Collections.emptyMap()).build())
+                )
+            )
+            .build();
+        // item exists on the first read, deleted before the retry's read
+        when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse))
+            .thenReturn(CompletableFuture.completedFuture(GetItemResponse.builder().build()));
+        when(dynamoDbAsyncClient.updateItem(any(UpdateItemRequest.class))).thenReturn(
+            CompletableFuture.failedFuture(ConditionalCheckFailedException.builder().build())
+        );
+
+        CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
+            updateRequest,
+            testThreadPool.executor(TEST_THREAD_POOL)
+        ).toCompletableFuture();
+
+        CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
+        OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
+        assertEquals(RestStatus.NOT_FOUND, ose.status());
+        assertEquals("Document not found updating " + TEST_ID + " in index " + TEST_INDEX, ose.getMessage());
+        verify(dynamoDbAsyncClient, times(2)).getItem(any(GetItemRequest.class));
+        verify(dynamoDbAsyncClient, times(1)).updateItem(any(UpdateItemRequest.class));
+    }
+
+    @Test
+    public void testUpdateDataObjectAsync_ItemNotFound_ThrowsNotFound() {
+        assertUpdateNotFound(GetItemResponse.builder().build());
+    }
+
+    @Test
+    public void testUpdateDataObjectAsync_ItemWithoutSource_ThrowsNotFound() {
+        assertUpdateNotFound(
+            GetItemResponse.builder()
+                .item(Map.of(HASH_KEY, AttributeValue.builder().s(TENANT_ID).build(), SEQ_NUM, AttributeValue.builder().n("0").build()))
+                .build()
+        );
+    }
+
+    private void assertUpdateNotFound(GetItemResponse getItemResponse) {
+        UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
+            .id(TEST_ID)
+            .index(TEST_INDEX)
+            .tenantId(TENANT_ID)
+            .retryOnConflict(3)
+            .dataObject(testDataObject)
+            .build();
+        when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse));
+
+        CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
+            updateRequest,
+            testThreadPool.executor(TEST_THREAD_POOL)
+        ).toCompletableFuture();
+
+        CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
+        OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
+        assertEquals(RestStatus.NOT_FOUND, ose.status());
+        assertEquals("Document not found updating " + TEST_ID + " in index " + TEST_INDEX, ose.getMessage());
+        verify(dynamoDbAsyncClient, times(1)).getItem(any(GetItemRequest.class));
+        verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
     }
 
     @Test
