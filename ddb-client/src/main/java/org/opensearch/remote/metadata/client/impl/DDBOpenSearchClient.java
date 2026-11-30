@@ -515,10 +515,17 @@ public class DDBOpenSearchClient extends AbstractSdkClient {
         Map<String, AttributeValue> expressionAttributeValues,
         int retriesRemaining
     ) {
-        return dynamoDbAsyncClient.getItem(GetItemRequest.builder().tableName(request.index()).key(updateKey).build())
+        // Strongly consistent: an update issued right after a put must see the item and its latest seqNo.
+        return dynamoDbAsyncClient.getItem(GetItemRequest.builder().tableName(request.index()).key(updateKey).consistentRead(true).build())
             .thenCompose(currentItem -> {
-                // Fetch current item and extract data object
-                Map<String, AttributeValue> dataObject = new HashMap<>(currentItem.item().get(SOURCE).m());
+                AttributeValue source = currentItem.item().get(SOURCE);
+                if (source == null) {
+                    throw new OpenSearchStatusException(
+                        "Document not found updating " + request.id() + " in index " + request.index(),
+                        RestStatus.NOT_FOUND
+                    );
+                }
+                Map<String, AttributeValue> dataObject = new HashMap<>(source.m());
                 // Update existing with changes
                 dataObject.putAll(updateItem);
                 expressionAttributeValues.put(":source", AttributeValue.builder().m(dataObject).build());
