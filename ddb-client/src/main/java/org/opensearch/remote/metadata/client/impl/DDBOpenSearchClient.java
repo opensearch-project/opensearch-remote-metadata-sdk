@@ -515,14 +515,24 @@ public class DDBOpenSearchClient extends AbstractSdkClient {
         Map<String, AttributeValue> expressionAttributeValues,
         int retriesRemaining
     ) {
-        // Strongly consistent: an update issued right after a put must see the item and its latest seqNo.
-        return dynamoDbAsyncClient.getItem(GetItemRequest.builder().tableName(request.index()).key(updateKey).consistentRead(true).build())
+        return dynamoDbAsyncClient.getItem(buildGetItemRequest(updateKey, request.index()))
             .thenCompose(currentItem -> {
                 AttributeValue source = currentItem.item().get(SOURCE);
                 if (source == null) {
                     throw new OpenSearchStatusException(
                         "Document not found updating " + request.id() + " in index " + request.index(),
                         RestStatus.NOT_FOUND
+                    );
+                }
+                // A non-map _source (e.g. CMK ciphertext) can't be merged; writing only the update fields would drop data.
+                if (!source.hasM()) {
+                    throw new OpenSearchStatusException(
+                        "Updating data object "
+                            + request.id()
+                            + " in index "
+                            + request.index()
+                            + " is not supported: stored _source is not a map (e.g. a CMK-encrypted item)",
+                        RestStatus.BAD_REQUEST
                     );
                 }
                 Map<String, AttributeValue> dataObject = new HashMap<>(source.m());
@@ -796,16 +806,18 @@ public class DDBOpenSearchClient extends AbstractSdkClient {
 
     private GetItemRequest buildGetItemRequest(String requestTenantId, String documentId, String index) {
         final String tenantId = requestTenantId != null ? requestTenantId : DEFAULT_TENANT;
-        return GetItemRequest.builder()
-            .tableName(index)
-            .key(
-                Map.ofEntries(
-                    Map.entry(HASH_KEY, AttributeValue.builder().s(tenantId).build()),
-                    Map.entry(RANGE_KEY, AttributeValue.builder().s(documentId).build())
-                )
-            )
-            .consistentRead(true)
-            .build();
+        return buildGetItemRequest(
+            Map.ofEntries(
+                Map.entry(HASH_KEY, AttributeValue.builder().s(tenantId).build()),
+                Map.entry(RANGE_KEY, AttributeValue.builder().s(documentId).build())
+            ),
+            index
+        );
+    }
+
+    // Strongly consistent so a get or update issued right after a put sees the item and its latest seqNo.
+    private GetItemRequest buildGetItemRequest(Map<String, AttributeValue> key, String index) {
+        return GetItemRequest.builder().tableName(index).key(key).consistentRead(true).build();
     }
 
     private Long initOrIncrementSeqNo(GetItemResponse getItemResponse) {
