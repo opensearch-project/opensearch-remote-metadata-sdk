@@ -8,6 +8,7 @@
  */
 package org.opensearch.remote.metadata.client.impl;
 
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.dynamodb.DynamoDbAsyncClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.ConditionalCheckFailedException;
@@ -874,6 +875,67 @@ public class DDBOpenSearchClientTests {
         assertEquals(RestStatus.NOT_FOUND, ose.status());
         assertEquals("Document not found updating " + TEST_ID + " in index " + TEST_INDEX, ose.getMessage());
         verify(dynamoDbAsyncClient, times(1)).getItem(any(GetItemRequest.class));
+        verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
+    }
+
+    @Test
+    public void testUpdateDataObjectAsync_NonMapSource_ThrowsBadRequest() {
+        UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
+            .id(TEST_ID)
+            .index(TEST_INDEX)
+            .tenantId(TENANT_ID)
+            .retryOnConflict(3)
+            .dataObject(testDataObject)
+            .build();
+        GetItemResponse getItemResponse = GetItemResponse.builder()
+            .item(
+                Map.ofEntries(
+                    Map.entry(SEQ_NUM, AttributeValue.builder().n("0").build()),
+                    Map.entry(SOURCE, AttributeValue.builder().b(SdkBytes.fromUtf8String("ciphertext")).build()),
+                    Map.entry("aws_dbe_head", AttributeValue.builder().b(SdkBytes.fromUtf8String("header")).build())
+                )
+            )
+            .build();
+        when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse));
+
+        CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
+            updateRequest,
+            testThreadPool.executor(TEST_THREAD_POOL)
+        ).toCompletableFuture();
+
+        CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
+        OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
+        assertEquals(RestStatus.BAD_REQUEST, ose.status());
+        assertEquals(
+            "Updating data object "
+                + TEST_ID
+                + " in index "
+                + TEST_INDEX
+                + " is not supported: stored _source is not a map (e.g. a CMK-encrypted item)",
+            ose.getMessage()
+        );
+        verify(dynamoDbAsyncClient, times(1)).getItem(any(GetItemRequest.class));
+        verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
+    }
+
+    @Test
+    public void testUpdateDataObject_IfSeqNoWithRetryOnConflict_ThrowsBadRequest() {
+        UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
+            .index(TEST_INDEX)
+            .id(TEST_ID)
+            .tenantId(TENANT_ID)
+            .dataObject(testDataObject)
+            .ifSeqNo(5)
+            .ifPrimaryTerm(2)
+            .retryOnConflict(1)
+            .build();
+        OpenSearchStatusException ose = assertThrows(
+            OpenSearchStatusException.class,
+            () -> sdkClient.updateDataObjectAsync(updateRequest, testThreadPool.executor(TEST_THREAD_POOL))
+        );
+        assertEquals(RestStatus.BAD_REQUEST, ose.status());
+        assertTrue(ose.getMessage().contains("compare and write operations can not be retried"));
+        verify(dynamoDbAsyncClient, never()).getItem(any(GetItemRequest.class));
         verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
     }
 
