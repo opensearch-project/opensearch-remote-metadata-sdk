@@ -27,6 +27,9 @@ import software.amazon.cryptography.dbencryptionsdk.dynamodb.itemencryptor.Dynam
 import software.amazon.cryptography.dbencryptionsdk.dynamodb.itemencryptor.model.DecryptItemOutput;
 import software.amazon.cryptography.dbencryptionsdk.dynamodb.itemencryptor.model.EncryptItemOutput;
 
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.DocWriteResponse;
 import org.opensearch.action.delete.DeleteResponse;
@@ -64,6 +67,7 @@ import org.opensearch.remote.metadata.common.ComplexDataObject;
 import org.opensearch.remote.metadata.common.SdkClientUtils;
 import org.opensearch.remote.metadata.common.TestDataObject;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.test.MockLogAppender;
 import org.opensearch.threadpool.ScalingExecutorBuilder;
 import org.opensearch.threadpool.TestThreadPool;
 import org.opensearch.threadpool.ThreadPool;
@@ -124,6 +128,7 @@ public class DDBOpenSearchClientTests {
     private static final String GLOBAL_TENANT_ID = "_global_tenant_id";
     private static final String TEST_TENANT_ID = "test_tenant_id";
     private static final String TEST_GLOBAL_RESOURCE_CACHE_TTL = "10000ms";
+    private static final String RESOURCE_TYPE_CHECK_FAILURE_MESSAGE = "Failed to check the resource type, aborting the update";
     private SdkClient sdkClient;
 
     @Mock
@@ -924,7 +929,7 @@ public class DDBOpenSearchClientTests {
     }
 
     @Test
-    public void testUpdateDataObjectAsync_getItemException_failToUpdate() {
+    public void testUpdateDataObjectAsync_getItemException_failToUpdate() throws Exception {
         UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
             .id(TEST_ID)
             .index(TEST_INDEX)
@@ -951,12 +956,24 @@ public class DDBOpenSearchClientTests {
             true,
             GLOBAL_TENANT_ID
         );
-        CompletionException exception = assertThrows(
-            CompletionException.class,
-            () -> sdkClient.updateDataObjectAsync(updateRequest, testThreadPool.executor(TEST_THREAD_POOL)).toCompletableFuture().join()
-        );
-        assertInstanceOf(RuntimeException.class, exception);
-        assertEquals("java.lang.RuntimeException: Failed to get item", exception.getMessage());
+        Logger logger = LogManager.getLogger(RemoteClusterIndicesClient.class);
+        try (MockLogAppender mockLogAppender = MockLogAppender.createForLoggers(logger)) {
+            mockLogAppender.addExpectation(
+                new MockLogAppender.SeenEventExpectation(
+                    "resource type check failure",
+                    logger.getName(),
+                    Level.ERROR,
+                    RESOURCE_TYPE_CHECK_FAILURE_MESSAGE
+                )
+            );
+            CompletionException exception = assertThrows(
+                CompletionException.class,
+                () -> sdkClient.updateDataObjectAsync(updateRequest, testThreadPool.executor(TEST_THREAD_POOL)).toCompletableFuture().join()
+            );
+            assertInstanceOf(RuntimeException.class, exception);
+            assertEquals("java.lang.RuntimeException: Failed to get item", exception.getMessage());
+            mockLogAppender.assertAllExpectationsMatched();
+        }
     }
 
     @Test
@@ -1159,12 +1176,12 @@ public class DDBOpenSearchClientTests {
     }
 
     @Test
-    public void testUpdateDataObjectAsync_ItemNotFound_ThrowsNotFound() {
+    public void testUpdateDataObjectAsync_ItemNotFound_ThrowsNotFound() throws Exception {
         assertUpdateNotFound(GetItemResponse.builder().build());
     }
 
     @Test
-    public void testUpdateDataObjectAsync_ItemWithoutSource_ThrowsNotFound() {
+    public void testUpdateDataObjectAsync_ItemWithoutSource_ThrowsNotFound() throws Exception {
         assertUpdateNotFound(
             GetItemResponse.builder()
                 .item(Map.of(HASH_KEY, AttributeValue.builder().s(TENANT_ID).build(), SEQ_NUM, AttributeValue.builder().n("0").build()))
@@ -1172,7 +1189,7 @@ public class DDBOpenSearchClientTests {
         );
     }
 
-    private void assertUpdateNotFound(GetItemResponse getItemResponse) {
+    private void assertUpdateNotFound(GetItemResponse getItemResponse) throws Exception {
         UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
             .id(TEST_ID)
             .index(TEST_INDEX)
@@ -1182,21 +1199,33 @@ public class DDBOpenSearchClientTests {
             .build();
         when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse));
 
-        CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
-            updateRequest,
-            testThreadPool.executor(TEST_THREAD_POOL)
-        ).toCompletableFuture();
+        Logger logger = LogManager.getLogger(RemoteClusterIndicesClient.class);
+        try (MockLogAppender mockLogAppender = MockLogAppender.createForLoggers(logger)) {
+            mockLogAppender.addExpectation(
+                new MockLogAppender.UnseenEventExpectation(
+                    "resource type check failure",
+                    logger.getName(),
+                    Level.ERROR,
+                    RESOURCE_TYPE_CHECK_FAILURE_MESSAGE
+                )
+            );
+            CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
+                updateRequest,
+                testThreadPool.executor(TEST_THREAD_POOL)
+            ).toCompletableFuture();
 
-        CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
-        OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
-        assertEquals(RestStatus.NOT_FOUND, ose.status());
-        assertEquals("Document not found updating " + TEST_ID + " in index " + TEST_INDEX, ose.getMessage());
+            CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
+            OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
+            assertEquals(RestStatus.NOT_FOUND, ose.status());
+            assertEquals("Document not found updating " + TEST_ID + " in index " + TEST_INDEX, ose.getMessage());
+            mockLogAppender.assertAllExpectationsMatched();
+        }
         verify(dynamoDbAsyncClient, times(1)).getItem(any(GetItemRequest.class));
         verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
     }
 
     @Test
-    public void testUpdateDataObjectAsync_NonMapSource_ThrowsBadRequest() {
+    public void testUpdateDataObjectAsync_NonMapSource_ThrowsBadRequest() throws Exception {
         UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
             .id(TEST_ID)
             .index(TEST_INDEX)
@@ -1215,22 +1244,34 @@ public class DDBOpenSearchClientTests {
             .build();
         when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse));
 
-        CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
-            updateRequest,
-            testThreadPool.executor(TEST_THREAD_POOL)
-        ).toCompletableFuture();
+        Logger logger = LogManager.getLogger(RemoteClusterIndicesClient.class);
+        try (MockLogAppender mockLogAppender = MockLogAppender.createForLoggers(logger)) {
+            mockLogAppender.addExpectation(
+                new MockLogAppender.UnseenEventExpectation(
+                    "resource type check failure",
+                    logger.getName(),
+                    Level.ERROR,
+                    RESOURCE_TYPE_CHECK_FAILURE_MESSAGE
+                )
+            );
+            CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
+                updateRequest,
+                testThreadPool.executor(TEST_THREAD_POOL)
+            ).toCompletableFuture();
 
-        CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
-        OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
-        assertEquals(RestStatus.BAD_REQUEST, ose.status());
-        assertEquals(
-            "Updating data object "
-                + TEST_ID
-                + " in index "
-                + TEST_INDEX
-                + " is not supported: stored _source is not a map (e.g. a CMK-encrypted item)",
-            ose.getMessage()
-        );
+            CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
+            OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
+            assertEquals(RestStatus.BAD_REQUEST, ose.status());
+            assertEquals(
+                "Updating data object "
+                    + TEST_ID
+                    + " in index "
+                    + TEST_INDEX
+                    + " is not supported: stored _source is not a map (e.g. a CMK-encrypted item)",
+                ose.getMessage()
+            );
+            mockLogAppender.assertAllExpectationsMatched();
+        }
         verify(dynamoDbAsyncClient, times(1)).getItem(any(GetItemRequest.class));
         verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
     }
