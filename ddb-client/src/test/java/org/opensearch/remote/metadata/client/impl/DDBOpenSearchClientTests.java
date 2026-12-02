@@ -1214,9 +1214,6 @@ public class DDBOpenSearchClientTests {
             )
             .build();
         when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse));
-        when(dynamoDbAsyncClient.updateItem(any(UpdateItemRequest.class))).thenReturn(
-            CompletableFuture.completedFuture(UpdateItemResponse.builder().build())
-        );
 
         CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
             updateRequest,
