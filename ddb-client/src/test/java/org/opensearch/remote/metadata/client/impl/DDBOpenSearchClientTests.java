@@ -1225,7 +1225,7 @@ public class DDBOpenSearchClientTests {
     }
 
     @Test
-    public void testUpdateDataObjectAsync_NonMapSource_ThrowsBadRequest() {
+    public void testUpdateDataObjectAsync_NonMapSource_ThrowsBadRequest() throws Exception {
         UpdateDataObjectRequest updateRequest = UpdateDataObjectRequest.builder()
             .id(TEST_ID)
             .index(TEST_INDEX)
@@ -1244,22 +1244,34 @@ public class DDBOpenSearchClientTests {
             .build();
         when(dynamoDbAsyncClient.getItem(any(GetItemRequest.class))).thenReturn(CompletableFuture.completedFuture(getItemResponse));
 
-        CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
-            updateRequest,
-            testThreadPool.executor(TEST_THREAD_POOL)
-        ).toCompletableFuture();
+        Logger logger = LogManager.getLogger(RemoteClusterIndicesClient.class);
+        try (MockLogAppender mockLogAppender = MockLogAppender.createForLoggers(logger)) {
+            mockLogAppender.addExpectation(
+                new MockLogAppender.UnseenEventExpectation(
+                    "resource type check failure",
+                    logger.getName(),
+                    Level.ERROR,
+                    RESOURCE_TYPE_CHECK_FAILURE_MESSAGE
+                )
+            );
+            CompletableFuture<UpdateDataObjectResponse> future = sdkClient.updateDataObjectAsync(
+                updateRequest,
+                testThreadPool.executor(TEST_THREAD_POOL)
+            ).toCompletableFuture();
 
-        CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
-        OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
-        assertEquals(RestStatus.BAD_REQUEST, ose.status());
-        assertEquals(
-            "Updating data object "
-                + TEST_ID
-                + " in index "
-                + TEST_INDEX
-                + " is not supported: stored _source is not a map (e.g. a CMK-encrypted item)",
-            ose.getMessage()
-        );
+            CompletionException ce = assertThrows(CompletionException.class, () -> future.join());
+            OpenSearchStatusException ose = assertInstanceOf(OpenSearchStatusException.class, ce.getCause());
+            assertEquals(RestStatus.BAD_REQUEST, ose.status());
+            assertEquals(
+                "Updating data object "
+                    + TEST_ID
+                    + " in index "
+                    + TEST_INDEX
+                    + " is not supported: stored _source is not a map (e.g. a CMK-encrypted item)",
+                ose.getMessage()
+            );
+            mockLogAppender.assertAllExpectationsMatched();
+        }
         verify(dynamoDbAsyncClient, times(1)).getItem(any(GetItemRequest.class));
         verify(dynamoDbAsyncClient, never()).updateItem(any(UpdateItemRequest.class));
     }
