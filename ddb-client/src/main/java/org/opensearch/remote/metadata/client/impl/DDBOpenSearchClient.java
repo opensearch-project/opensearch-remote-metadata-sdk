@@ -443,14 +443,17 @@ public class DDBOpenSearchClient extends AbstractSdkClient {
         } catch (IOException e) {
             throw new OpenSearchStatusException("Request body validation failed.", RestStatus.BAD_REQUEST, e);
         }
-        return isGlobalResource(request.index(), request.id(), executor, isMultiTenancyEnabled).thenCompose(isGlobalResource -> {
+        return isGlobalResource(request.index(), request.id(), executor, isMultiTenancyEnabled).whenComplete((r, t) -> {
+            if (t != null) {
+                log.error("Failed to check the resource type, aborting the update", t);
+            }
+        }).thenCompose(isGlobalResource -> {
             if (isGlobalResource) {
                 return updateItem(request, globalTenantId);
             } else {
                 return updateItem(request, request.tenantId() != null ? request.tenantId() : DEFAULT_TENANT);
             }
         }).exceptionally(t -> {
-            log.error("Failed to check the resource type, aborting the update", t);
             Throwable cause = t.getCause() != null ? t.getCause() : t;
             if (cause instanceof RuntimeException) {
                 throw (RuntimeException) cause;
