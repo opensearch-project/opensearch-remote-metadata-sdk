@@ -94,7 +94,7 @@ jobs:
           REPORTS=$(find ./coverage-reports -name "jacocoTestReport.xml" | tr '\n' ',' | sed 's/,$//')
           echo "report_files=$REPORTS" >> $GITHUB_OUTPUT
       - name: Upload Coverage Report
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ steps.find-jacoco-reports.outputs.report_files }}
