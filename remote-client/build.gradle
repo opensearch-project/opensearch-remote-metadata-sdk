@@ -7,7 +7,13 @@ dependencies {
     implementation project(':opensearch-remote-metadata-sdk-core')
     testImplementation testFixtures(project(':opensearch-remote-metadata-sdk-core'))
 
-    implementation "org.opensearch.client:opensearch-java:${opensearch_java_version}"
+    // Align the async transport with OpenSearch core in published dependencies.
+    implementation("org.opensearch.client:opensearch-java:${opensearch_java_version}") {
+        exclude group: "io.projectreactor", module: "reactor-core"
+        exclude group: "org.apache.httpcomponents.core5", module: "httpcore5-reactive"
+    }
+    implementation "io.projectreactor:reactor-core:${versions.reactor}"
+    implementation "org.apache.httpcomponents.core5:httpcore5-reactive:${versions.httpcore5}"
 
     // Jackson 2.x required by opensearch-java JacksonJsonpMapper until opensearch-java migrates to 3.x
     implementation("com.fasterxml.jackson.core:jackson-databind:${versions.jackson_databind}")
